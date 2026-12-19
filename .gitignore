@@ -1,0 +1,11 @@
+chrome_guest_profile/
+.dsh-meow/
+__pycache__/
+*.log
+*.tmp
+*.bak
+.env
+*secret*
+*token*
+*password*
+*cookie*
