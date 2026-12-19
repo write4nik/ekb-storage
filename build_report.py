@@ -44,7 +44,8 @@ rows = cur.execute("""
            (SELECT price FROM price_events WHERE avito_id = l.avito_id ORDER BY event_date DESC, id DESC LIMIT 1) AS cur_price,
            (SELECT price_per_m2 FROM price_events WHERE avito_id = l.avito_id ORDER BY event_date DESC, id DESC LIMIT 1) AS cur_ppm2,
            (SELECT price FROM price_events WHERE avito_id = l.avito_id ORDER BY event_date ASC, id ASC LIMIT 1) AS first_price,
-           (SELECT event_date FROM price_events WHERE avito_id = l.avito_id ORDER BY event_date ASC, id ASC LIMIT 1) AS pub_date
+           (SELECT event_date FROM price_events WHERE avito_id = l.avito_id ORDER BY event_date ASC, id ASC LIMIT 1) AS pub_date,
+           (SELECT event_date FROM price_events WHERE avito_id = l.avito_id AND event_type = 'price_change' ORDER BY event_date DESC, id DESC LIMIT 1) AS last_chg_date
     FROM listings l WHERE l.is_active = 1
 """).fetchall()
 now = datetime.now()
@@ -87,6 +88,9 @@ for r in rows:
         "street": normalize_street(addr), "district": resolve_district(addr, d["district"], desc),
         "area": round(area, 2), "price": p, "first_price": fp, "ppm2": ppm2,
         "drop": drop, "drop_pct": drop_pct, "days": days_on,
+        "added_date": (d.get("created_at") or "")[:10],
+        "is_new": (now - datetime.strptime(d["created_at"][:10], "%Y-%m-%d")).days <= 3 if d.get("created_at") else False,
+        "is_fresh_drop": (drop > 0 and d.get("last_chg_date") and (now - datetime.strptime(d["last_chg_date"][:10], "%Y-%m-%d")).days <= 3),
         "seller": d["seller_type"] or "Не указан", "tags": tags,
         "desc": desc[:240].replace("\n", " "), "url": d["url"] or "#"
     })
@@ -230,7 +234,7 @@ html_part1 = """<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta
   .h-b{flex:1;background:#f1f5f9;height:15px;border-radius:4px;overflow:hidden}.h-f{height:100%;background:var(--sale)}.h-f.r{background:var(--rent)}.h-f.y{background:#d97706}
   .h-c{width:46px;text-align:right;font-weight:600}
   .ibadge{display:inline-block;padding:2px 7px;border-radius:5px;font-size:11px;font-weight:700;margin:2px 4px 2px 0}
-  .ibadge.hot{background:#dcfce7;color:#15803d}.ibadge.jk{background:#dbeafe;color:#1d4ed8}.ibadge.bargain{background:#fef3c7;color:#b45309}
+  .ibadge.hot{background:#dcfce7;color:#15803d}.ibadge.jk{background:#dbeafe;color:#1d4ed8}.ibadge.bargain{background:#fef3c7;color:#b45309}.ibadge.new{background:#f3e8ff;color:#7e22ce}
 </style></head><body><div class="wrap">
   <h1>Инвест-анализ кладовых Екатеринбурга (Авито)</h1>
   <div id="sub" style="color:var(--muted);font-size:12.5px;margin-bottom:14px"></div>
@@ -245,6 +249,8 @@ html_part1 = """<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta
     </div>
   </div>
   <div class="g4" id="kpiBox"></div>
+  <h2>0. Свежие новинки и изменения цен <span>добавлены в базу или подешевели за последние 3 дня</span></h2>
+  <div class="cards" id="freshBox"></div>
   <div class="panel hist-g" id="histBox"></div>
   <h2>1. Срез по районам Екатеринбурга <span>чистая доходность (после КУ 350 ₽/мес и 10% на простой/налог) и окупаемость</span></h2>
   <div class="panel" style="overflow-x:auto"><table><thead><tr><th>Район</th><th class="num">Продаж</th><th class="num">Медиана лота</th><th class="num">Покупка ₽/м²</th><th class="num">Частники ₽/м²</th><th class="num">Аренд</th><th class="num">Аренда ₽/мес</th><th class="num">Аренда ₽/м²</th><th class="num">Валовая %</th><th class="num">Чистая %</th><th class="num">Окупаемость</th></tr></thead><tbody id="dBody"></tbody></table></div>
@@ -267,6 +273,7 @@ html_part1 = """<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta
       <input type="number" id="fPMax" placeholder="Цена до, ₽" style="width:115px;padding:6px 8px;border:1px solid var(--line);border-radius:7px;font:inherit">
       <input type="number" id="fM2Max" placeholder="₽/м² до" style="width:105px;padding:6px 8px;border:1px solid var(--line);border-radius:7px;font:inherit">
       <label class="chk"><input type="checkbox" id="fNoCl" checked> Без клонов</label>
+      <label class="chk"><input type="checkbox" id="fNew"> 🆕 Только свежие (&le;3 дн.)</label>
       <label class="chk"><input type="checkbox" id="fHot"> 🔥 Выгодные (&ge;11% год.)</label>
       <label class="chk"><input type="checkbox" id="fDrp"> Со скидкой</label>
       <label class="chk"><input type="checkbox" id="fFav"> Избранное ★ (<span id="favCnt">0</span>)</label>
@@ -314,6 +321,8 @@ function card(x){
   ${inv}<div>${invMarks(x)}${x.tags.map(t=>`<span class="tag">${t}</span>`).join('')}</div><div class="c-desc">${x.desc}</div>
   <div class="c-foot"><a href="${x.url}" target="_blank">Открыть на Авито →</a><span style="color:var(--muted)">ID ${x.id}</span></div></div>`;
 }
+const freshList = D.items.filter(x=>!x.is_clone && (x.is_new || x.is_fresh_drop));
+freshBox.innerHTML = freshList.length ? freshList.slice(0,12).map(card).join('') : '<div class="panel" style="color:var(--muted)">За последние 3 дня новых уникальных лотов или свежих скидок пока не зафиксировано.</div>';
 const sUniq = D.items.filter(x=>x.deal==='sale' && !x.is_clone);
 const rAll = D.items.filter(x=>x.deal==='rent');
 function mHist(t, bins, cls){
@@ -345,6 +354,8 @@ histBox.innerHTML =
 function invMarks(x){
   if(x.deal!=='sale') return '';
   let m = [];
+  if(x.is_new) m.push('<span class="ibadge new">🆕 НОВОЕ</span>');
+  if(x.is_fresh_drop) m.push('<span class="ibadge hot">⚡ СВЕЖАЯ СКИДКА</span>');
   if(x.net_yld >= 11.5) m.push('<span class="ibadge hot">🔥 Топ доходность</span>');
   if(x.est_src === 'по этому ЖК') m.push('<span class="ibadge jk">🏢 Есть аренда в ЖК</span>');
   if(x.drop_pct >= 8) m.push('<span class="ibadge bargain">📉 Скидка '+x.drop_pct+'%</span>');
@@ -370,6 +381,7 @@ function rTbl(){
     if(pMax > 0 && x.price > pMax) return false;
     if(m2Max > 0 && x.ppm2 > m2Max) return false;
     if(fNoCl.checked && x.is_clone) return false;
+    if(fNew.checked && !x.is_new && !x.is_fresh_drop) return false;
     if(fHot.checked && (x.deal!=='sale' || x.net_yld<11)) return false;
     if(fDrp.checked && x.drop<=0) return false;
     if(fFav.checked && !favs.has(x.id)) return false;
@@ -393,8 +405,8 @@ function rTbl(){
 }
 document.addEventListener('click',e=>{if(e.target.classList.contains('star')){const id=e.target.dataset.id;favs.has(id)?favs.delete(id):favs.add(id);localStorage.setItem(FK,JSON.stringify([...favs]));document.querySelectorAll(`.star[data-id="${id}"]`).forEach(b=>b.classList.toggle('on',favs.has(id)));rTbl();}});
 document.querySelectorAll('#tbl th.sort').forEach(th=>th.addEventListener('click',()=>{const k=th.dataset.k;if(sCol===k)sAsc=!sAsc;else{sCol=k;sAsc=k==='price'||k==='ppm2'||k==='payback';}rTbl();}));
-['q','fDeal','fDist','fSell','fPMin','fPMax','fM2Max','fNoCl','fHot','fDrp','fFav'].forEach(i=>{document.getElementById(i).addEventListener('input',rTbl);document.getElementById(i).addEventListener('change',rTbl);});
-btnRst.addEventListener('click',()=>{q.value='';fDeal.value='';fDist.value='';fSell.value='';document.getElementById('fPMin').value='';document.getElementById('fPMax').value='';document.getElementById('fM2Max').value='';fNoCl.checked=true;fHot.checked=false;fDrp.checked=false;fFav.checked=false;rTbl();});
+['q','fDeal','fDist','fSell','fNew','fPMin','fPMax','fM2Max','fNoCl','fHot','fDrp','fFav'].forEach(i=>{document.getElementById(i).addEventListener('input',rTbl);document.getElementById(i).addEventListener('change',rTbl);});
+btnRst.addEventListener('click',()=>{q.value='';fDeal.value='';fDist.value='';fSell.value='';document.getElementById('fPMin').value='';document.getElementById('fPMax').value='';document.getElementById('fM2Max').value='';fNoCl.checked=true;fNew.checked=false;fHot.checked=false;fDrp.checked=false;fFav.checked=false;rTbl();});
 rTbl();
 </script></body></html>"""
 
