@@ -263,6 +263,9 @@ html_part1 = """<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta
       <select id="fDeal"><option value="">Все сделки</option><option value="sale">Продажа</option><option value="rent">Аренда</option></select>
       <select id="fDist"><option value="">Все районы</option></select>
       <select id="fSell"><option value="">Все продавцы</option><option value="Частное лицо">Частное лицо</option><option value="Компания">Компания</option></select>
+      <input type="number" id="fPMin" placeholder="Цена от, ₽" style="width:115px;padding:6px 8px;border:1px solid var(--line);border-radius:7px;font:inherit">
+      <input type="number" id="fPMax" placeholder="Цена до, ₽" style="width:115px;padding:6px 8px;border:1px solid var(--line);border-radius:7px;font:inherit">
+      <input type="number" id="fM2Max" placeholder="₽/м² до" style="width:105px;padding:6px 8px;border:1px solid var(--line);border-radius:7px;font:inherit">
       <label class="chk"><input type="checkbox" id="fNoCl" checked> Без клонов</label>
       <label class="chk"><input type="checkbox" id="fHot"> 🔥 Выгодные (&ge;11% год.)</label>
       <label class="chk"><input type="checkbox" id="fDrp"> Со скидкой</label>
@@ -360,6 +363,12 @@ function rTbl(){
     if(fDeal.value && x.deal!==fDeal.value) return false;
     if(fDist.value && x.district!==fDist.value) return false;
     if(fSell.value && x.seller!==fSell.value) return false;
+    const pMin = +document.getElementById('fPMin').value || 0;
+    const pMax = +document.getElementById('fPMax').value || 0;
+    const m2Max = +document.getElementById('fM2Max').value || 0;
+    if(pMin > 0 && x.price < pMin) return false;
+    if(pMax > 0 && x.price > pMax) return false;
+    if(m2Max > 0 && x.ppm2 > m2Max) return false;
     if(fNoCl.checked && x.is_clone) return false;
     if(fHot.checked && (x.deal!=='sale' || x.net_yld<11)) return false;
     if(fDrp.checked && x.drop<=0) return false;
@@ -384,8 +393,8 @@ function rTbl(){
 }
 document.addEventListener('click',e=>{if(e.target.classList.contains('star')){const id=e.target.dataset.id;favs.has(id)?favs.delete(id):favs.add(id);localStorage.setItem(FK,JSON.stringify([...favs]));document.querySelectorAll(`.star[data-id="${id}"]`).forEach(b=>b.classList.toggle('on',favs.has(id)));rTbl();}});
 document.querySelectorAll('#tbl th.sort').forEach(th=>th.addEventListener('click',()=>{const k=th.dataset.k;if(sCol===k)sAsc=!sAsc;else{sCol=k;sAsc=k==='price'||k==='ppm2'||k==='payback';}rTbl();}));
-['q','fDeal','fDist','fSell','fNoCl','fHot','fDrp','fFav'].forEach(i=>{document.getElementById(i).addEventListener('input',rTbl);document.getElementById(i).addEventListener('change',rTbl);});
-btnRst.addEventListener('click',()=>{q.value='';fDeal.value='';fDist.value='';fSell.value='';fNoCl.checked=true;fHot.checked=false;fDrp.checked=false;fFav.checked=false;rTbl();});
+['q','fDeal','fDist','fSell','fPMin','fPMax','fM2Max','fNoCl','fHot','fDrp','fFav'].forEach(i=>{document.getElementById(i).addEventListener('input',rTbl);document.getElementById(i).addEventListener('change',rTbl);});
+btnRst.addEventListener('click',()=>{q.value='';fDeal.value='';fDist.value='';fSell.value='';document.getElementById('fPMin').value='';document.getElementById('fPMax').value='';document.getElementById('fM2Max').value='';fNoCl.checked=true;fHot.checked=false;fDrp.checked=false;fFav.checked=false;rTbl();});
 rTbl();
 </script></body></html>"""
 
