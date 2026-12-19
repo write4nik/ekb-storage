@@ -197,7 +197,7 @@ payload_json = json.dumps({
     "jk_stats": jk_stats,
     "items": items
 }, ensure_ascii=False)
-html_part1 = """<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+html_part1 = """<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="robots" content="noindex, nofollow, noarchive, nosnippet"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Инвест-анализ кладовых Екатеринбурга</title>
 <style>
   :root{--bg:#f4f6f9;--card:#fff;--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--sale:#2563eb;--rent:#059669;--star:#eab308;}
