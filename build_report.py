@@ -35,7 +35,8 @@ def normalize_street(address: str) -> str:
     s = re.sub(r"^(свердловская область|г\.?\s*екатеринбург)[,\s]*", "", address.strip(), flags=re.I)
     return s.strip() or "Адрес не указан"
 
-conn = sqlite3.connect(DB_PATH)
+from db import init_db
+conn = init_db(DB_PATH)
 conn.row_factory = sqlite3.Row
 cur = conn.cursor()
 
@@ -67,10 +68,12 @@ for r in rows:
     fp = d["first_price"] or p
     drop = fp - p if fp > p else 0
     drop_pct = round((drop / fp) * 100, 1) if fp > 0 and drop > 0 else 0
+    candidates = [x[:10] for x in (d.get("published_at"), d.get("pub_date")) if x]
+    real_pub = min(candidates) if candidates else ""
     days_on = 0
-    if d["pub_date"]:
+    if real_pub:
         try:
-            days_on = max(0, (now - datetime.strptime(d["pub_date"][:10], "%Y-%m-%d")).days)
+            days_on = max(0, (now - datetime.strptime(real_pub, "%Y-%m-%d")).days)
         except Exception:
             pass
 
@@ -88,8 +91,8 @@ for r in rows:
         "street": normalize_street(addr), "district": resolve_district(addr, d["district"], desc),
         "area": round(area, 2), "price": p, "first_price": fp, "ppm2": ppm2,
         "drop": drop, "drop_pct": drop_pct, "days": days_on,
-        "added_date": (d.get("created_at") or "")[:10],
-        "is_new": (now - datetime.strptime(d["created_at"][:10], "%Y-%m-%d")).days <= 3 if d.get("created_at") else False,
+        "added_date": real_pub,
+        "is_new": (bool(real_pub) and days_on <= 3),
         "is_fresh_drop": (drop > 0 and d.get("last_chg_date") and (now - datetime.strptime(d["last_chg_date"][:10], "%Y-%m-%d")).days <= 3),
         "seller": d["seller_type"] or "Не указан", "tags": tags,
         "desc": desc[:240].replace("\n", " "), "url": d["url"] or "#"
@@ -276,6 +279,7 @@ html_part1 = """<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta
       <label class="chk"><input type="checkbox" id="fNew"> 🆕 Только свежие (&le;3 дн.)</label>
       <label class="chk"><input type="checkbox" id="fHot"> 🔥 Выгодные (&ge;11% год.)</label>
       <label class="chk"><input type="checkbox" id="fDrp"> Со скидкой</label>
+      <label class="chk"><input type="checkbox" id="fOld"> ⏳ Висяки (&gt;30 дн.)</label>
       <label class="chk"><input type="checkbox" id="fFav"> Избранное ★ (<span id="favCnt">0</span>)</label>
       <button id="btnRst" style="padding:6px 11px;border:1px solid var(--line);border-radius:7px;background:#fff;cursor:pointer">Сброс</button>
     </div>
@@ -283,7 +287,7 @@ html_part1 = """<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta
       <th>★</th><th>Сделка</th><th>Улица и название</th><th>Район</th><th>Продавец</th>
       <th class="num sort" data-k="area">м² ↕</th><th class="num sort" data-k="price">Цена ↕</th><th class="num sort" data-k="ppm2">₽/м² ↕</th>
       <th class="num sort" data-k="est_rent">Аренда/прогноз ↕</th><th class="num sort" data-k="net_yld">Чистая % ↕</th><th class="num sort" data-k="payback">Лет ↕</th>
-      <th class="num sort" data-k="drop_pct">Скидка ↕</th><th>Ссылка</th>
+      <th class="num sort" data-k="drop_pct">Скидка ↕</th><th class="num sort" data-k="days">Висит (дн.) ↕</th><th>Ссылка</th>
     </tr></thead><tbody id="tBody"></tbody></table></div>
   </div>
 </div>
@@ -384,6 +388,7 @@ function rTbl(){
     if(fNew.checked && !x.is_new && !x.is_fresh_drop) return false;
     if(fHot.checked && (x.deal!=='sale' || x.net_yld<11)) return false;
     if(fDrp.checked && x.drop<=0) return false;
+    if(fOld.checked && x.days <= 30) return false;
     if(fFav.checked && !favs.has(x.id)) return false;
     if(qv && !(x.street+' '+x.title+' '+x.desc+' '+x.district).toLowerCase().replace(/ё/g,'е').includes(qv)) return false;
     return true;
@@ -400,13 +405,14 @@ function rTbl(){
     <td class="num ${yCls(x.net_yld)}">${x.deal==='sale'?x.net_yld+'%':'—'}</td>
     <td class="num">${x.deal==='sale'?x.payback+' л.':'—'}</td>
     <td class="num">${x.drop>0?'<span class="good">−'+x.drop_pct+'%</span>':'—'}</td>
+    <td class="num"><b>${x.days} дн.</b><div style="font-size:10.5px;color:var(--muted)">${x.added_date||'—'}</div></td>
     <td><a href="${x.url}" target="_blank" style="color:var(--sale);font-weight:600;text-decoration:none">Авито</a></td>
   </tr>`).join('');
 }
 document.addEventListener('click',e=>{if(e.target.classList.contains('star')){const id=e.target.dataset.id;favs.has(id)?favs.delete(id):favs.add(id);localStorage.setItem(FK,JSON.stringify([...favs]));document.querySelectorAll(`.star[data-id="${id}"]`).forEach(b=>b.classList.toggle('on',favs.has(id)));rTbl();}});
-document.querySelectorAll('#tbl th.sort').forEach(th=>th.addEventListener('click',()=>{const k=th.dataset.k;if(sCol===k)sAsc=!sAsc;else{sCol=k;sAsc=k==='price'||k==='ppm2'||k==='payback';}rTbl();}));
-['q','fDeal','fDist','fSell','fNew','fPMin','fPMax','fM2Max','fNoCl','fHot','fDrp','fFav'].forEach(i=>{document.getElementById(i).addEventListener('input',rTbl);document.getElementById(i).addEventListener('change',rTbl);});
-btnRst.addEventListener('click',()=>{q.value='';fDeal.value='';fDist.value='';fSell.value='';document.getElementById('fPMin').value='';document.getElementById('fPMax').value='';document.getElementById('fM2Max').value='';fNoCl.checked=true;fNew.checked=false;fHot.checked=false;fDrp.checked=false;fFav.checked=false;rTbl();});
+document.querySelectorAll('#tbl th.sort').forEach(th=>th.addEventListener('click',()=>{const k=th.dataset.k;if(sCol===k)sAsc=!sAsc;else{sCol=k;sAsc=k==='price'||k==='ppm2'||k==='payback'||k==='days';}rTbl();}));
+['q','fDeal','fDist','fSell','fNew','fPMin','fPMax','fM2Max','fNoCl','fHot','fDrp','fOld','fFav'].forEach(i=>{document.getElementById(i).addEventListener('input',rTbl);document.getElementById(i).addEventListener('change',rTbl);});
+btnRst.addEventListener('click',()=>{q.value='';fDeal.value='';fDist.value='';fSell.value='';document.getElementById('fPMin').value='';document.getElementById('fPMax').value='';document.getElementById('fM2Max').value='';fNoCl.checked=true;fNew.checked=false;fHot.checked=false;fDrp.checked=false;fOld.checked=false;fFav.checked=false;rTbl();});
 rTbl();
 </script></body></html>"""
 

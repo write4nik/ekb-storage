@@ -52,6 +52,7 @@ def init_db(db_path: str):
         {
             "district": "TEXT",
             "seller_type": "TEXT",
+            "published_at": "TEXT",
         },
     )
     ensure_columns(

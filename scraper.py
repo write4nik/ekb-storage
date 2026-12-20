@@ -712,7 +712,56 @@ def parse_history(
     return records
 
 
-def scrape_card(page, url: str, fallback_price: int | None) -> dict | None:
+def parse_avito_pub_text(text: str, today: date | None = None) -> str | None:
+    if not text:
+        return None
+    today = today or date.today()
+    low = " ".join(text.lower().split())
+    if "сегодня" in low:
+        return today.isoformat()
+    if "вчера" in low:
+        return (today - timedelta(days=1)).isoformat()
+    m = re.search(r"(\d{1,2})\s+([а-яё]{3,9})\.?(?:\s+(\d{4}))?", low)
+    if not m:
+        return None
+    day = int(m.group(1))
+    month = MONTHS.get(m.group(2))
+    if month is None:
+        return None
+    if m.group(3):
+        year = int(m.group(3))
+    else:
+        year = today.year - 1 if month > today.month else today.year
+    try:
+        dt = date(year, month, day)
+        if not m.group(3) and dt > today:
+            dt = date(year - 1, month, day)
+        return dt.isoformat()
+    except ValueError:
+        return None
+
+
+def extract_published_at(page, avito_id: str) -> str | None:
+    raw = first_text(page, ['[data-marker="item-view/item-date"]', '[data-marker*="item-date"]'])
+    parsed = parse_avito_pub_text(raw)
+    if parsed:
+        return parsed
+    try:
+        body = page.locator("body").inner_text(timeout=3000)
+        m = re.search(rf"№\s*{re.escape(str(avito_id))}\s*[·•\n\r]+([^\n\r]+)", body)
+        if m:
+            parsed = parse_avito_pub_text(m.group(1))
+            if parsed:
+                return parsed
+        m2 = re.search(r"[·•]\s*((?:сегодня|вчера|\d{1,2}\s+[а-яё]{3,9}(?:\s+\d{4})?)\s+в\s+\d{2}:\d{2})", body, re.I)
+        if m2:
+            return parse_avito_pub_text(m2.group(1))
+    except Exception:
+        pass
+    return None
+
+
+def scrape_card(page, url: str, fallback_price: int | None, avito_id: str = "") -> dict | None:
     """Открывает карточку и возвращает все данные объявления."""
     try:
         page.goto(url, wait_until="domcontentloaded", timeout=60000)
@@ -747,8 +796,11 @@ def scrape_card(page, url: str, fallback_price: int | None) -> dict | None:
     if price is not None:
         history = parse_history(collect_history_text(page), date.today(), area)
 
+    published_at = extract_published_at(page, avito_id)
+
     return {
         "title": title,
+        "published_at": published_at,
         "address": address,
         "district": district,
         "seller_type": seller_type,
@@ -771,20 +823,21 @@ def upsert_listing(conn, avito_id: str, deal_type: str, url: str, card: dict) ->
     conn.execute(
         """
         INSERT INTO listings (avito_id, deal_type, title, address, district, seller_type,
-                              area_m2, params_json, description, url, source, is_active, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'avito', 1, ?)
+                              area_m2, params_json, description, url, source, is_active, updated_at, published_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'avito', 1, ?, ?)
         ON CONFLICT(avito_id) DO UPDATE SET
             deal_type = excluded.deal_type,
             title = excluded.title,
             address = excluded.address,
-            district = excluded.district,
-            seller_type = excluded.seller_type,
-            area_m2 = excluded.area_m2,
+            district = COALESCE(excluded.district, listings.district),
+            seller_type = COALESCE(excluded.seller_type, listings.seller_type),
+            area_m2 = COALESCE(excluded.area_m2, listings.area_m2),
             params_json = excluded.params_json,
             description = excluded.description,
             url = excluded.url,
             is_active = 1,
-            updated_at = excluded.updated_at
+            updated_at = excluded.updated_at,
+            published_at = COALESCE(excluded.published_at, listings.published_at)
         """,
         (
             avito_id,
@@ -798,6 +851,7 @@ def upsert_listing(conn, avito_id: str, deal_type: str, url: str, card: dict) ->
             card.get("description") or "",
             url,
             now,
+            card.get("published_at"),
         ),
     )
 
@@ -854,8 +908,11 @@ def process_item(page, conn, deal_type: str, item: dict) -> None:
     current_price = item["price"]
     last_price = get_last_price(conn, avito_id)
 
-    # Умный заход: карточку открываем только для новых или подешевевших/подорожавших.
-    if last_price is not None and current_price is not None and last_price == current_price:
+    row_meta = conn.execute("SELECT published_at, title FROM listings WHERE avito_id = ?", (avito_id,)).fetchone()
+    need_backfill = (row_meta is None) or (not row_meta[0]) or ("не загрузилась" in (row_meta[1] or "").lower())
+
+    # Умный заход: карточку открываем для новых, изменивших цену или без даты публикации.
+    if last_price is not None and current_price is not None and last_price == current_price and not need_backfill:
         conn.execute(
             """
             UPDATE listings SET
@@ -881,10 +938,10 @@ def process_item(page, conn, deal_type: str, item: dict) -> None:
         print(f"    ! {avito_id}: не удалось получить ссылку — пропуск")
         return
 
-    reason = "новое" if last_price is None else f"цена {last_price} -> {current_price}"
+    reason = "новое" if last_price is None else ("дозагрузка даты" if last_price == current_price else f"цена {last_price} -> {current_price}")
     print(f"    + {avito_id}: {reason} — открываем карточку")
 
-    card = scrape_card(page, item["url"], current_price)
+    card = scrape_card(page, item["url"], current_price, avito_id=avito_id)
     if card is None:
         return
 
@@ -907,7 +964,7 @@ def process_item(page, conn, deal_type: str, item: dict) -> None:
         f"      цена: {card['price']} ₽ | за м²: {card.get('price_per_m2')} | "
         f"площадь: {card['area']} | район: {card.get('district')} | "
         f"продавец: {card.get('seller_type')} | "
-        f"история: {len(card['history'])} записей"
+        f"дата: {card.get('published_at')} | история: {len(card['history'])} записей"
     )
 
 
